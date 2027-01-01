@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Finding speakers no longer fails on Apple silicon with "could not create a primitive".
 - A failed run no longer leaves a partial output file.
 - Audio that starts later than the picture stays in sync.
 - Audio is encoded at 256 kb/s instead of ffmpeg's lower default.
