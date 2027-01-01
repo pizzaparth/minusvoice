@@ -17,7 +17,7 @@
   --mono: 'Spline Sans Mono', ui-monospace, Menlo, monospace;
 }
 *, *::before, *::after { box-sizing: border-box; margin: 0; }
-html { background: var(--pink); -webkit-text-size-adjust: 100%; }
+html { -webkit-tap-highlight-color: transparent; background: var(--pink); -webkit-text-size-adjust: 100%; }
 body { color: var(--wine); font: 450 19px/1.45 var(--text); overflow-x: clip; }
 h1, h2, h3 { font-family: var(--loud); font-weight: 400; color: var(--cherry); text-wrap: balance; }
 h1 { font-size: clamp(60px, min(7.6vw, 12.6svh), 138px); line-height: .88; letter-spacing: -.015em; }
@@ -36,7 +36,8 @@ svg { display: block; width: 100%; overflow: visible; }
 .skip:focus { position: fixed; z-index: 9; left: var(--edge); top: 12px; width: auto; height: auto; clip-path: none; padding: 8px 16px; background: var(--wine); color: var(--milk); }
 
 /* The canvas lies over the coloured sections and under the words */
-.scene { position: fixed; inset: 0; width: 100%; height: 100lvh; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .3s; }
+.page { position: relative; overflow: clip; }
+.scene { position: absolute; left: 0; top: 0; width: 100%; height: 115lvh; z-index: 0; pointer-events: none; opacity: 0; transition: opacity .3s; }
 .live .scene { opacity: 1; }
 nav, .words, .charms, h2, .step, .chat, .before > div, footer p { position: relative; z-index: 1; }
 /* Flat charms until the real ones are drawn. A missing one leaves only its shadow. */
@@ -50,7 +51,7 @@ nav { display: flex; justify-content: space-between; align-items: baseline; font
 nav b { font: 400 30px/1 var(--loud); color: var(--cherry); }
 .live nav b { opacity: 0; }
 .charms { position: absolute; inset: 0; z-index: 0; }
-.charms div { position: absolute; translate: -50% -50%; cursor: pointer; }
+.charms div { position: absolute; translate: -50% -50%; cursor: pointer; user-select: none; -webkit-user-select: none; touch-action: manipulation; }
 .charms div:nth-child(1) { left: 58%; top: 52%; width: 15.5vw; }
 .charms div:nth-child(2) { left: 72.5%; top: 72%; width: 18vw; }
 .charms div:nth-child(3) { left: 82%; top: 43%; width: 11.5vw; }
@@ -63,9 +64,10 @@ nav b { font: 400 30px/1 var(--loud); color: var(--cherry); }
 .copy:hover { background: var(--wine); }
 fieldset { border: 0; padding: 0; margin-top: 26px; display: flex; flex-wrap: wrap; gap: 8px 22px; }
 legend { padding: 0; margin-bottom: 10px; font-weight: 650; }
-label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+label { touch-action: manipulation; user-select: none; -webkit-user-select: none; display: flex; align-items: center; gap: 8px; cursor: pointer; }
 label svg { width: 34px; transition: scale .2s; }
-label:hover svg { scale: 1.12; }
+@media (hover: hover) { label:hover svg { scale: 1.12; } }
+label:active svg { scale: .86; }
 label:has(:checked) { font-weight: 650; }
 label:has(:focus-visible) { outline: 3px solid var(--wine); outline-offset: 5px; border-radius: 6px; }
 .note { margin-top: 18px; font-size: 16px; }
@@ -135,4 +137,5 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8p
   .how li .step { margin-left: var(--edge) !important; }
   pre { padding: 14px 18px; }
 }
+@media (pointer: coarse) { .scene { height: 135lvh; } }
 @media (prefers-reduced-motion: reduce) { .scene, label svg { transition: none; } .pause { display: none; } }
