@@ -1,6 +1,7 @@
 """minusvoice: mute one person's voice in a video."""
 
 import argparse
+import contextlib
 import os
 import subprocess
 import sys
@@ -10,47 +11,90 @@ from pathlib import Path
 import numpy as np
 import soundfile as sf
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 MODEL = "pyannote/speaker-diarization-community-1"
+MODEL_URL = f"https://huggingface.co/{MODEL}"
+TOKEN_URL = "https://huggingface.co/settings/tokens"
 
 
-def run_ffmpeg(*args):
-    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", *map(str, args)]
+def run(*cmd):
+    """Run ffmpeg or ffprobe and return what it printed."""
     try:
-        subprocess.run(cmd, check=True)
+        done = subprocess.run([str(c) for c in cmd], check=True, capture_output=True,
+                              stdin=subprocess.DEVNULL, text=True, errors="replace")
     except FileNotFoundError:
-        sys.exit("error: ffmpeg not found. Install it and make sure it is on your PATH.")
-    except subprocess.CalledProcessError:
-        sys.exit("error: ffmpeg failed (see the message above).")
+        sys.exit(f"error: {cmd[0]} not found. Install ffmpeg and make sure it is on your PATH.")
+    except subprocess.CalledProcessError as error:
+        sys.exit(f"error: {cmd[0]} failed.\n{error.stderr.strip()}")
+    return done.stdout
+
+
+def count_audio_tracks(video):
+    return len(run("ffprobe", "-v", "error", "-select_streams", "a",
+                   "-show_entries", "stream=index", "-of", "csv=p=0", video).split())
 
 
 def extract_audio(video, wav):
-    # first_pts=0 pads audio that starts late, so it stays in sync with the picture
-    run_ffmpeg("-y", "-i", video, "-map", "0:a:0",
-               "-af", "aresample=async=1:first_pts=0", wav)
+    # first_pts=0 pads audio that starts late, so it stays in sync with the picture.
+    # Float samples keep peaks that lossy codecs push past full scale.
+    run("ffmpeg", "-v", "error", "-y", "-i", video, "-map", "0:a:0",
+        "-af", "aresample=async=1:first_pts=0", "-c:a", "pcm_f32le", wav)
 
 
 def replace_audio(video, wav, output):
-    run_ffmpeg("-n", "-i", video, "-i", wav, "-map", "0:v?", "-map", "1:a",
-               "-c:v", "copy", output)
+    """Write `output` with the picture from `video` and the sound from `wav`."""
+    # Write next to the output, then rename, so a failed run never leaves half a file
+    partial = output.with_name(f".{output.stem}.partial{output.suffix}")
+    try:
+        run("ffmpeg", "-v", "error", "-y", "-i", video, "-i", wav, "-map", "0:v?", "-map", "1:a",
+            "-c:v", "copy", "-b:a", "256k", partial)
+        if output.exists():
+            sys.exit(f"error: {output} already exists.")
+        partial.rename(output)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def load_pipeline():
+    # pyannote reports usage statistics unless told not to
+    os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
+
+    from huggingface_hub import errors, get_token
+
+    token = get_token()  # HF_TOKEN, or the login saved by `hf auth login`
+    if not token:
+        sys.exit("error: no Hugging Face token found.\n"
+                 f"Create one at {TOKEN_URL}, then set HF_TOKEN or run `hf auth login`.")
+
+    from pyannote.audio import Pipeline
+
+    try:
+        with contextlib.redirect_stdout(None):  # pyannote prints its own advice
+            pipeline = Pipeline.from_pretrained(MODEL, token=token)
+    except errors.HfHubHTTPError as error:
+        status = error.response.status_code
+        if status == 401:
+            sys.exit(f"error: Hugging Face rejected your token. Check it at {TOKEN_URL}.")
+        if status == 403:
+            sys.exit("error: your Hugging Face account can't use the speaker model yet.\n"
+                     f"Accept its terms at {MODEL_URL}.\n"
+                     "If you already have, your token may lack access to gated repositories.")
+        sys.exit(f"error: could not download the speaker model (HTTP {status}). Try again later.")
+    except (errors.LocalEntryNotFoundError, errors.OfflineModeIsEnabled):
+        sys.exit("error: could not reach Hugging Face to download the speaker model.")
+    if pipeline is None:
+        sys.exit(f"error: could not load {MODEL}.")
+    return pipeline
 
 
 def diarize(audio, sr, num_speakers=None):
     """Return a list of (start, end, speaker) turns, in seconds."""
-    token = os.environ.get("HF_TOKEN")
-    if not token:
-        sys.exit("error: set the HF_TOKEN environment variable (see the README).")
-
-    # pyannote reports usage statistics unless told not to
-    os.environ.setdefault("PYANNOTE_METRICS_ENABLED", "false")
+    pipeline = load_pipeline()
+    print("Finding speakers. This can take a while.", file=sys.stderr)
 
     import torch
-    from pyannote.audio import Pipeline
 
-    pipeline = Pipeline.from_pretrained(MODEL, token=token)
-    if pipeline is None:
-        sys.exit(f"error: could not load {MODEL}. Have you accepted its terms?")
     if torch.cuda.is_available():
         pipeline.to(torch.device("cuda"))
 
@@ -61,33 +105,38 @@ def diarize(audio, sr, num_speakers=None):
             for turn, _, speaker in result.speaker_diarization.itertracks(yield_label=True)]
 
 
+def mask_of(turns, length, sr, margin=0.0):
+    """Mark the samples that fall inside any of `turns`."""
+    mask = np.zeros(length, dtype=bool)
+    for start, end, _ in turns:
+        mask[max(0, int((start - margin) * sr)):max(0, int((end + margin) * sr))] = True
+    return mask
+
+
 def mute(audio, sr, turns, target, fade=0.01):
     """Silence regions where only `target` speaks.
 
     Returns the new audio, the seconds muted, and the seconds left alone
     because someone else was speaking at the same time.
     """
-    is_target = np.zeros(len(audio), dtype=bool)
-    is_other = np.zeros(len(audio), dtype=bool)
-    for start, end, speaker in turns:
-        mask = is_target if speaker == target else is_other
-        mask[int(start * sr):int(end * sr)] = True
-
+    is_target = mask_of([t for t in turns if t[2] == target], len(audio), sr)
+    is_other = mask_of([t for t in turns if t[2] != target], len(audio), sr)
     muted = is_target & ~is_other
     overlap = is_target & is_other
 
-    # Smooth the on/off edges so they don't click
+    # Smooth the on/off edges so they don't click. Away from them, gain is exactly 0 or 1.
     n = max(1, int(fade * sr))
     padded = np.pad(np.where(muted, 0.0, 1.0), (n // 2, n - 1 - n // 2), mode="edge")
     total = np.cumsum(np.insert(padded, 0, 0.0))
-    gain = (total[n:] - total[:-n]) / n
+    gain = ((total[n:] - total[:-n]) / n)[:, None]
 
-    return audio * gain[:, None], muted.sum() / sr, overlap.sum() / sr
+    clean = audio * gain
+    return clean.astype(audio.dtype), muted.sum() / sr, overlap.sum() / sr
 
 
 def clock(seconds):
-    minutes, seconds = divmod(seconds, 60)
-    return f"{int(minutes)}:{seconds:04.1f}"
+    tenths = round(seconds * 10)
+    return f"{tenths // 600}:{tenths % 600 / 10:04.1f}"
 
 
 def print_speakers(turns):
@@ -110,14 +159,22 @@ def main(argv=None):
 
     if not args.video.is_file():
         sys.exit(f"error: no such file: {args.video}")
+    if args.num_speakers is not None and args.num_speakers < 1:
+        sys.exit("error: --num-speakers must be at least 1.")
     output = args.output or args.video.with_name(f"{args.video.stem}.muted{args.video.suffix}")
     if args.speaker and output.exists():
         sys.exit(f"error: {output} already exists.")
+    if args.speaker and not output.parent.is_dir():
+        sys.exit(f"error: no such folder: {output.parent}")
+
+    tracks = count_audio_tracks(args.video)
+    if not tracks:
+        sys.exit(f"error: {args.video} has no audio track.")
 
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / "audio.wav"
         extract_audio(args.video, wav)
-        audio, sr = sf.read(wav, always_2d=True)
+        audio, sr = sf.read(wav, always_2d=True, dtype="float32")
         turns = diarize(audio, sr, args.num_speakers)
 
         if not turns:
@@ -130,12 +187,14 @@ def main(argv=None):
             sys.exit(f"error: unknown speaker: {args.speaker}")
 
         clean, muted, overlap = mute(audio, sr, turns, args.speaker)
-        sf.write(wav, clean, sr)
+        sf.write(wav, clean, sr, subtype="FLOAT")
         replace_audio(args.video, wav, output)
 
     print(f"Wrote {output} ({muted:.1f} s muted)")
     if overlap:
         print(f"{args.speaker} is still audible for {overlap:.1f} s, while others are speaking.")
+    if tracks > 1:
+        print(f"Kept only the first of {tracks} audio tracks. The others may contain the voice.")
 
 
 if __name__ == "__main__":
