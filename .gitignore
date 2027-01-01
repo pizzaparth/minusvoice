@@ -6,8 +6,16 @@ build/
 dist/
 .env
 
+# Sample recordings and anything made from them
+samples/
+
 # Media
 *.mp4
 *.mov
 *.mkv
 *.wav
+*.m4a
+*.mp3
+*.aac
+*.flac
+*.webm
