@@ -19,6 +19,8 @@ samples/
 *.aac
 *.flac
 *.webm
+# The landing page's demo clip, which has only computer voices
+!site/public/audio/*.mp3
 
 # Landing page build
 node_modules/
