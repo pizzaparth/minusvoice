@@ -19,3 +19,8 @@ samples/
 *.aac
 *.flac
 *.webm
+
+# Landing page build
+node_modules/
+site/dist/
+site/.ssr/
