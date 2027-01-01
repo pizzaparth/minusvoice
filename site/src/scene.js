@@ -1,8 +1,9 @@
 // A friendship bracelet. Every [data-strand] element in the layout gets a string of beads, and
-// every [data-charm] hangs from the first one. A fixed, see-through canvas draws what is on screen.
+// every [data-charm] hangs from the first one. A see-through canvas, a little taller than the
+// screen, draws what is near. It is part of the page, so it scrolls in step with the words.
 import {
   BackSide, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, DoubleSide,
-  Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PCFShadowMap, PerspectiveCamera, PlaneGeometry,
+  Group, InstancedMesh, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, Object3D, PCFShadowMap, PerspectiveCamera, PlaneGeometry,
   PMREMGenerator, Scene, ShadowMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, WebGLRenderer,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -53,21 +54,32 @@ function studio(renderer) {              // a pink room with soft lights, for th
   return map;
 }
 
-function letterFace(letter) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
+/** One picture with every letter, and a cube for each that shows its own. One cell stays blank. */
+function letterBeads() {
+  const letters = [...new Set(NAME)], columns = 4, rows = 3, c = document.createElement('canvas');
+  c.width = columns * 256;
+  c.height = rows * 256;
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fffaf5';
-  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillRect(0, 0, c.width, c.height);
   ctx.fillStyle = '#9c0024';
   ctx.font = '190px "Bagel Fat One"';
   ctx.textAlign = 'center';
-  const m = ctx.measureText(letter);
-  ctx.fillText(letter, 128, 128 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+  const cubes = new Map(letters.map((letter, i) => {
+    const column = i % columns, row = Math.floor(i / columns), m = ctx.measureText(letter);
+    ctx.fillText(letter, column * 256 + 128, row * 256 + 128 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+    const cube = new RoundedBoxGeometry(1, 1, 1, 4, .2), uv = cube.attributes.uv, front = cube.groups[4];
+    for (let v = 0; v < uv.count; v++) {
+      const shown = v >= front.start && v < front.start + front.count;
+      uv.setXY(v, shown ? (column + uv.getX(v)) / columns : .99, shown ? 1 - (row + 1 - uv.getY(v)) / rows : .01);
+    }
+    cube.clearGroups();
+    return [letter, cube];
+  }));
   const map = new CanvasTexture(c);
   map.colorSpace = SRGBColorSpace;
   map.anisotropy = 8;
-  return map;
+  return { map, cubes };
 }
 
 /** A conversation: voices mostly take turns. */
@@ -84,6 +96,7 @@ export async function createScene(canvas) {
     return null;
   }
   await breath();
+  const phone = matchMedia('(pointer: coarse)').matches;   // simpler materials and shadows
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const scene = new Scene(), camera = new PerspectiveCamera(24, 1, 1, 200), page = new Group();
@@ -94,8 +107,8 @@ export async function createScene(canvas) {
 
   const key = new DirectionalLight('#fff3ea', 2);
   key.castShadow = true;
-  key.shadow.mapSize.set(2048, 2048);
-  key.shadow.radius = 7;
+  key.shadow.mapSize.setScalar(phone ? 1024 : 2048);
+  key.shadow.radius = phone ? 3.5 : 7;
   key.shadow.bias = -.001;
   key.shadow.normalBias = .03;
   scene.add(key, key.target);
@@ -104,25 +117,24 @@ export async function createScene(canvas) {
   scene.add(paper);
 
   const gloss = (color, light, extra) => new MeshPhysicalMaterial({
-    color, roughness: .22, clearcoat: 1, clearcoatRoughness: .06, sheen: 1, sheenColor: light, sheenRoughness: .35, ...extra });
+    color, roughness: .22, clearcoat: 1, clearcoatRoughness: .06,
+    ...(phone ? {} : { sheen: 1, sheenColor: light, sheenRoughness: .35 }), ...extra });
   const yolk = gloss('#ffd84a', '#fff6c8');
   const kinds = CHARMS.map(({ color, light, parts, name }) => {
     const material = gloss(color, light, name === 'bow' ? { roughness: .34 } : {});
     const body = (a, b) => mergeGeometries(parts.filter(p => !p.center).map(p => puff(p, a, b)));
     const center = parts.find(p => p.center);
-    return { material, large: body(160, 56), small: body(64, 24), center: center && puff(center, 48, 24) };
+    return { material, large: phone ? body(96, 36) : body(160, 56), small: phone ? body(40, 16) : body(64, 24), center: center && puff(center, 48, 24) };
   });
   await breath();
   const pearl = new MeshPhysicalMaterial({ color: '#fff4f0', roughness: .24, clearcoat: 1, clearcoatRoughness: .12,
-    iridescence: .7, iridescenceIOR: 1.5, iridescenceThicknessMinimum: 180, iridescenceThicknessMaximum: 420, sheen: .6, sheenColor: '#ffd5e4' });
+    ...(phone ? {} : { iridescence: .7, iridescenceIOR: 1.5, iridescenceThicknessMinimum: 180, iridescenceThicknessMaximum: 420, sheen: .6, sheenColor: '#ffd5e4' }) });
   const seeds = [gloss('#d9002f', '#ff8fa6'), gloss('#ffc81f', '#fff3b0'), gloss('#ff6ba3', '#ffd0e2')];
   const cotton = new MeshPhysicalMaterial({ color: '#b3002c', roughness: .7 });
   const silver = new MeshPhysicalMaterial({ color: '#f2dfe2', metalness: 1, roughness: .16 });
-  const ball = new SphereGeometry(1, 40, 24), hoop = new TorusGeometry(.13, .024, 14, 48), cube = new RoundedBoxGeometry(1, 1, 1, 5, .2);
+  const ball = phone ? new SphereGeometry(1, 20, 14) : new SphereGeometry(1, 40, 24), hoop = new TorusGeometry(.13, .024, 14, 48);
   const line = new CylinderGeometry(.013, .013, 1, 8).translate(0, -.5, 0);
-  const plain = new MeshPhysicalMaterial({ color: '#fffaf5', roughness: .25, clearcoat: 1, clearcoatRoughness: .08 });
-  const faces = new Map([...new Set(NAME)].map(letter => [letter, new MeshPhysicalMaterial({
-    map: letterFace(letter), roughness: .25, clearcoat: 1, clearcoatRoughness: .08 })]));
+  const { map, cubes } = letterBeads(), plastic = new MeshPhysicalMaterial({ map, roughness: .25, clearcoat: 1, clearcoatRoughness: .08 });
 
   const solid = (geometry, material) => {
     const mesh = new Mesh(geometry, material);
@@ -136,7 +148,22 @@ export async function createScene(canvas) {
     return group;
   };
 
+  // All beads of one sort are drawn together, in one go
+  const pool = (geometry, material) => {
+    const mesh = new InstancedMesh(geometry, material, 160);
+    mesh.castShadow = true;
+    mesh.frustumCulled = false;
+    mesh.count = 0;
+    page.add(mesh);
+    return mesh;
+  };
+  const pools = { pearl: [pool(ball, pearl)], voice: kinds.map(kind => pool(kind.small, kind.material)),
+    seed: seeds.map(seed => pool(ball, seed)), yolk: pool(kinds[3].center, yolk) };
+  const everyPool = [...pools.pearl, ...pools.voice, ...pools.seed, pools.yolk];
+  const stamp = (mesh, object) => { if (mesh.count < 160) mesh.setMatrixAt(mesh.count++, object.matrix); };
+
   let strands = [], pendants = [], W = 1, H = 1, chosen = 1, still = false, paused = false, ready = false;
+  let sharpness = 0, tall = 1, empty = false, odd = false, lastFrom = -1, pace = [], trial = null;
   let frame = 0, last = 0, time = 0, began = 0, signature = '', lastScroll = scrollY;
 
   /* Strings: a hanging curve, plus a few waves that ring like a plucked string. */
@@ -181,7 +208,7 @@ export async function createScene(canvas) {
   }
 
   function fill(s) {
-    for (const bead of s.beads) s.group.remove(bead.object);
+    for (const bead of s.beads) if (bead.what === 'letter') s.group.remove(bead.object);
     s.beads = [];
     // Measure along the curve, so beads touch each other however steep it is
     const table = [0];
@@ -198,13 +225,10 @@ export async function createScene(canvas) {
     const put = ([what, width, value], d) => {
       if (d < 0 || d > whole) return;
       const n = s.beads.length, turn = [(n * 37 % 17 / 17 - .5) * .5, (n * 53 % 19 / 19 - .5) * .7];
-      let object;
-      if (what === 'letter') object = solid(cube, [plain, plain, plain, plain, faces.get(value), plain]);
-      else if (what === 'voice') object = charm(value, 'small');
-      else object = solid(ball, what === 'pearl' ? pearl : seeds[value % 3]);
+      const object = what === 'letter' ? solid(cubes.get(value), plastic) : new Object3D();
       const scale = s.bead * (what === 'letter' ? .95 : what === 'voice' ? .56 : width / 2);
-      s.group.add(object);
-      s.beads.push({ object, what, voice: what === 'voice' ? value : -1, u: at(d), scale, grow: 1, speed: 0, fallen: -1,
+      if (what === 'letter') s.group.add(object);
+      s.beads.push({ object, what, pool: what === 'letter' ? null : pools[what][what === 'pearl' ? 0 : what === 'seed' ? value % 3 : value], voice: what === 'voice' ? value : -1, u: at(d), scale, grow: 1, speed: 0, fallen: -1,
         turn: what === 'letter' ? turn.map(v => v * .32) : turn, drift: n * 29 % 11 / 11 - .5 });
     };
     const { middle, left, right } = recipe(s.role), gap = s.bead * .015;
@@ -219,7 +243,8 @@ export async function createScene(canvas) {
 
   function layout() {
     W = document.documentElement.clientWidth;
-    H = canvas.clientHeight;
+    H = canvas.clientHeight;              // taller than the screen, so a fast scroll finds it drawn
+    tall = document.documentElement.scrollHeight;
     const strandEls = [...document.querySelectorAll('[data-strand]')], charmEls = [...document.querySelectorAll('[data-charm]')];
     const boxes = [...strandEls, ...charmEls].map(el => {
       const b = el.getBoundingClientRect();
@@ -228,7 +253,8 @@ export async function createScene(canvas) {
     const next = JSON.stringify([W, H, boxes]);
     if (next === signature) return;
     signature = next;
-    renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio || 1, 1.5), 2));
+    sharpness ||= Math.min(Math.max(devicePixelRatio || 1, 1.5), phone ? 1.75 : 2);
+    renderer.setPixelRatio(sharpness);
     renderer.setSize(W, H, false);
     camera.aspect = W / H;
     camera.position.z = H / 2 / PX / Math.tan(12 * Math.PI / 180);
@@ -321,6 +347,10 @@ export async function createScene(canvas) {
       object.rotation.set(bead.turn[0] + fall * .25, bead.turn[1] + fall * .15,
         Math.atan2(y2 - y, x2 - x) + (mine && s.role === 'chosen' && !still ? Math.sin(time * 5 + u * 40) * .14 : 0) + bead.drift * fall * .6);
       object.scale.setScalar(Math.max(.001, size));
+      if (!bead.pool) continue;
+      object.updateMatrix();
+      stamp(bead.pool, object);
+      if (bead.voice === 3) stamp(pools.yolk, object);
     }
   }
 
@@ -344,21 +374,39 @@ export async function createScene(canvas) {
     p.body.scale.setScalar(Math.max(.001, p.r * p.grow * (1 + loud * .07)));
   }
 
+  /** If frames come slowly, draw fewer pixels. Keep that only if it helps. */
+  function adapt(gap) {
+    if (trial === 'done' || since() < 3) return;
+    pace.push(gap);
+    if (pace.length < 45) return;
+    const typical = pace.sort((a, b) => a - b)[22];
+    pace = [];
+    if (trial && typical > trial.typical * .9) { sharpness = trial.sharpness; trial = 'done'; }
+    else if (typical > 21 && sharpness > 1) { trial = { typical, sharpness }; sharpness = Math.max(1, sharpness - .35); }
+    else { trial = null; return; }
+    renderer.setPixelRatio(sharpness);
+    renderer.setSize(W, H, false);
+  }
+
   function step(now) {
     frame = 0;
+    if (now - last < 90) adapt(now - last);
     const real = Math.min((now - last) / 1000, .05), dt = still ? 0 : real;
     last = now;
     if (!still && !paused) time += dt;
-    page.position.set(-W / 2 / PX, (H / 2 + scrollY) / PX, 0);
+    const from = Math.round(Math.max(0, Math.min(scrollY - (H - innerHeight) / 2, tall - H)));
+    page.position.set(-W / 2 / PX, (H / 2 + from) / PX, 0);
     const moved = scrollY - lastScroll;
     lastScroll = scrollY;
-    const top = -(scrollY - H * .2) / PX, bottom = -(scrollY + H * 1.2) / PX;
-    let busy = false;
+    const top = -(from - 120) / PX, bottom = -(from + H + 120) / PX;
+    for (const mesh of everyPool) mesh.count = 0;
+    let busy = false, seen = false;
     strands.forEach((s, i) => {
       s.depth = .42;
       const near = s.bottom < top && s.top > bottom;
       s.group.visible = near;
-      if (i === 0) for (const p of pendants) p.root.visible = near || s.bottom - 5 < top && s.top > bottom;
+      if (i === 0) for (const p of pendants) p.root.visible = near || s.bottom - p.length - p.r < top && s.top > bottom;
+      if (i ? near : near || pendants[0]?.root.visible) seen = true;
       if (!near && i) return;
       const middle = -(s.top + s.bottom) / 2 * PX - scrollY;
       if (still || middle < H * .62) s.seen = true;
@@ -371,8 +419,16 @@ export async function createScene(canvas) {
       drawPendant(p, dt, strands[0]);
       if (Math.abs(p.spin) > .01 || p.fallen >= 0 && p.fallen < 1.7) busy = true;
     }
+    if (!seen && empty) return;          // nothing here: rest until the next scroll
+    empty = !seen;
+    for (const mesh of everyPool) { mesh.visible = mesh.count > 0; mesh.instanceMatrix.needsUpdate = mesh.visible; }
+    canvas.style.transform = `translateY(${from}px)`;
+    // Shadows are half the work, and nobody sees them skip a frame
+    odd = !odd;
+    renderer.shadowMap.autoUpdate = !phone || still || odd || from !== lastFrom;
+    lastFrom = from;
     renderer.render(scene, camera);
-    if (!still && (!paused || busy || since() < 5)) wake();
+    if (seen && !still && (!paused || busy || since() < 5)) wake();
   }
   function wake() {
     if (!ready || frame || document.hidden) return;
