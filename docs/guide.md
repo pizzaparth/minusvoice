@@ -74,9 +74,18 @@ ffmpeg -i video.mp4 -i clean.wav -map 0:v -map 1:a -c:v copy out.mp4
 
 ## The no-overlap case
 
-This is what [minusvoice](../README.md) does today: it mutes the regions where only the target speaks, and reports how much overlap is left for TSE.
+This is what [minusvoice](../README.md) does today. It mutes the regions where only the target speaks, and reports how many seconds of overlap it left alone.
 
-To polish the result, mix in a little room tone from a quiet part of the recording so the gaps don't sound dead.
+**Edges.** A hard cut clicks, so the volume changes over 10 ms. Everywhere else the samples are multiplied by exactly 0 or 1 before the audio is encoded again.
+
+**Room tone.** Pure silence sounds like a fault, because every recording has some background noise. minusvoice makes a replacement in four steps:
+
+1. Find the pauses where nobody speaks, staying 150 ms away from any speech.
+2. Cut them into 80 ms frames, and keep the quieter half.
+3. Pick frames at random and scramble their phases. This keeps the tone and level of the room but removes any recognisable sound.
+4. Overlap the frames to make a continuous noise, and use it only in the gaps.
+
+This suits steady noise, such as a quiet room or an air conditioner. It can't imitate music, a crowd or traffic.
 
 ## Tools
 
