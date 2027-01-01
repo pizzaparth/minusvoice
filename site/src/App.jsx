@@ -29,8 +29,10 @@ function useStage(canvas) {
     const start = async () => {
       const [{ createScene }] = await Promise.all([import('./scene.js'), document.fonts.ready]);
       if (!mounted) return;
-      scene.current = createScene(canvas.current);
-      if (!scene.current) return;        // no WebGL: the flat drivers stay
+      const made = await createScene(canvas.current);
+      if (!made) return;                 // no WebGL: the flat drivers stay
+      if (!mounted) return made.destroy();
+      scene.current = made;
       settle();
       setLive(true);
     };

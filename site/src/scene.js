@@ -70,19 +70,24 @@ function speaking(voice, time) {
 }
 const buzz = (voice, time) => Math.sin(time * (38 + [0, 14, 24, 36][voice])) * .7 + Math.sin(time * 17.3 + voice) * .3;
 
-export function createScene(canvas) {
+// Setting up takes a while on a phone. Pausing between the parts keeps the page responsive.
+const breath = () => new Promise(done => setTimeout(done));
+
+export async function createScene(canvas) {
   let renderer;
   try {
     renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
   } catch {
     return null;
   }
+  await breath();
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const scene = new Scene(), camera = new PerspectiveCamera(24, 1, 1, 200), page = new Group();
   scene.background = new Color(PAGE);
   scene.environment = studio(renderer);
   scene.environmentIntensity = .95;
+  await breath();
   scene.add(page);
 
   const key = new DirectionalLight('#fff4e4', 2.5);
@@ -103,6 +108,7 @@ export function createScene(canvas) {
   const floorInside = new MeshBasicMaterial({ color: '#131412' });
   const flat = new MeshBasicMaterial({ color: PAGE }), shade = new ShadowMaterial({ color: '#1c1e1a', opacity: .40 });
   const grooves = ribs(), parts = shapes();
+  await breath();
   const tube = lathe([[1, 0], [.99, -.012], [.985, -.03], [.985, -.8]]), disc = new CircleGeometry(1.01, 128);
   const shallow = lathe([[1, 0], [.996, -.006], [.994, -.014], [.994, -.17]], 192);
 
@@ -113,7 +119,7 @@ export function createScene(canvas) {
   page.add(panel, cast);
 
   let items = [], W = 1, H = 1, tall = 1, chosen = 1, still = false, paused = false;
-  let frame = 0, last = 0, time = 3, began = 0, signature = '';
+  let frame = 0, last = 0, time = 3, began = 0, signature = '', ready = false;
 
   function makeDriver(el) {
     const group = new Group(), cone = new Group();
@@ -177,7 +183,6 @@ export function createScene(canvas) {
       panel.geometry.dispose();
       panel.geometry = cast.geometry = new ShapeGeometry(outline, 72);
     }
-    began ||= performance.now();
     wake();
   }
 
@@ -241,7 +246,7 @@ export function createScene(canvas) {
     if (!still && (!paused || busy)) wake();
   }
   function wake() {
-    if (frame || document.hidden) return;
+    if (!ready || frame || document.hidden) return;
     if (performance.now() - last > 100) last = performance.now();
     frame = requestAnimationFrame(step);
   }
@@ -252,6 +257,10 @@ export function createScene(canvas) {
   addEventListener('scroll', wake, { passive: true });
   document.addEventListener('visibilitychange', wake);
   layout();
+  await renderer.compileAsync(scene, camera);
+  ready = true;
+  began = performance.now();
+  wake();
 
   return {
     choose(voice) { chosen = voice; wake(); },
