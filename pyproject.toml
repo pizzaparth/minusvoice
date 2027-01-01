@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "minusvoice"
+version = "0.1.0"
+description = "Mute one person's voice in a video"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "soundfile",
+    "pyannote.audio>=4.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+minusvoice = "minusvoice:main"
+
+[tool.setuptools]
+py-modules = ["minusvoice"]
