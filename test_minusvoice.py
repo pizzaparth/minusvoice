@@ -1,5 +1,6 @@
 """These tests need ffmpeg, but not pyannote or a Hugging Face token."""
 
+import contextlib
 import hashlib
 import os
 import subprocess
@@ -322,3 +323,29 @@ def test_usage_statistics_are_off_by_default(hub, monkeypatch):
     monkeypatch.setenv("PYANNOTE_METRICS_ENABLED", "true")
     minusvoice.load_pipeline()
     assert os.environ["PYANNOTE_METRICS_ENABLED"] == "true"
+
+
+@pytest.mark.parametrize("platform, enabled", [("darwin", False), ("linux", True)])
+def test_onednn_is_off_during_detection_on_macs(hub, monkeypatch, platform, enabled):
+    """It fails there with "could not create a primitive", depending on the recording's length."""
+    backend = SimpleNamespace(enabled=True)
+
+    @contextlib.contextmanager
+    def flags(enabled):
+        backend.enabled, before = enabled, backend.enabled
+        yield
+        backend.enabled = before
+
+    def pipeline(file):
+        assert backend.enabled is enabled
+        turns = [(SimpleNamespace(start=1.0, end=2.0), "track", "A")]
+        return SimpleNamespace(speaker_diarization=SimpleNamespace(
+            itertracks=lambda yield_label: turns))
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        cuda=SimpleNamespace(is_available=lambda: False), from_numpy=lambda array: array,
+        backends=SimpleNamespace(mkldnn=SimpleNamespace(flags=flags))))
+    monkeypatch.setattr(sys, "platform", platform)
+    hub.result = pipeline
+    assert minusvoice.diarize(np.zeros((8000, 1)), 8000) == [(1.0, 2.0, "A")]
+    assert backend.enabled

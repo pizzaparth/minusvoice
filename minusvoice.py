@@ -100,7 +100,9 @@ def diarize(audio, sr, num_speakers=None):
 
     waveform = torch.from_numpy(audio.T.astype(np.float32))
     options = {"num_speakers": num_speakers} if num_speakers else {}
-    result = pipeline({"waveform": waveform, "sample_rate": sr}, **options)
+    # On Apple silicon, torch's oneDNN backend can fail with "could not create a primitive"
+    with torch.backends.mkldnn.flags(enabled=sys.platform != "darwin"):
+        result = pipeline({"waveform": waveform, "sample_rate": sr}, **options)
     return [(turn.start, turn.end, speaker)
             for turn, _, speaker in result.speaker_diarization.itertracks(yield_label=True)]
 
