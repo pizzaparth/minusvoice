@@ -1,82 +1,85 @@
-// The page is the front panel of a loudspeaker. Every [data-driver] element in the layout gets a
-// real driver, and every [data-well] gets a hole. One fixed canvas draws whatever is on screen.
+// A friendship bracelet. Every [data-strand] element in the layout gets a string of beads, and
+// every [data-charm] hangs from the first one. A fixed, see-through canvas draws what is on screen.
 import {
-  BoxGeometry, CanvasTexture, CircleGeometry, Color, CylinderGeometry, DirectionalLight, DoubleSide, Group,
-  LatheGeometry, Matrix4, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, MeshStandardMaterial, Path,
-  PCFShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial, Shape, ShapeGeometry,
-  SphereGeometry, BackSide, Vector2, WebGLRenderer,
+  BackSide, BufferAttribute, BufferGeometry, CanvasTexture, Color, CylinderGeometry, DirectionalLight, DoubleSide,
+  Group, Mesh, MeshBasicMaterial, MeshPhysicalMaterial, PCFShadowMap, PerspectiveCamera, PlaneGeometry,
+  PMREMGenerator, Scene, ShadowMaterial, SphereGeometry, SRGBColorSpace, TorusGeometry, WebGLRenderer,
 } from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { CHARMS, edge } from './charms.js';
 
-const PAGE = '#d9dad6', PAPER = new Color('#1b1c1a'), ORANGE = new Color('#ff4a12');
 const PX = 100;                          // layout pixels in one unit of the scene
-const RIM = 1.09;                        // the metal ring is a little wider than the hole
+const NAME = 'minusvoice';
+const GRAVITY = 26;
+// Who speaks, in order. Longer turns are more beads.
+const TALK = [0, 0, 2, 1, 1, 3, 0, 2, 2, 1, 3, 3, 0, 1, 2, 0, 0, 3, 1, 1, 2, 3];
 
-const lathe = (points, around = 96) =>
-  new LatheGeometry(points.map(([r, z]) => new Vector2(r, z)), around).rotateX(Math.PI / 2);
-const arc = (steps, f) => Array.from({ length: steps + 1 }, (_, i) => f(i / steps));
+// Setting up takes a while on a phone. Pausing between the parts keeps the page responsive.
+const breath = () => new Promise(done => setTimeout(done));
 
-/** One driver of radius 1, as a few merged parts that all drivers share. */
-function shapes() {
-  const ring = lathe([[.79, -.03], [.79, .03], [.815, .052], [1.05, .052], [1.075, .038], [RIM, .006], [RIM, -.01]]);
-  const surround = lathe(arc(20, t => [.742 - .078 * Math.cos(t * Math.PI), .012 + .07 * Math.sin(t * Math.PI)]));
-  const cone = lathe(arc(36, t => [.24 + .435 * t, -.30 + .305 * t ** .72]));
-  const cap = lathe(arc(20, t => [.255 * Math.sin(t * Math.PI / 2), -.285 + .13 * Math.cos(t * Math.PI / 2)]));
-  const screws = [], sockets = [], frame = [
-    lathe([[0, -.74], [.31, -.74], [.35, -.71], [.35, -.49], [.45, -.47], [.45, -.44], [.25, -.44]]),
-  ];
-  for (let i = 0; i < 8; i++) {
-    const a = (i + .5) / 8 * Math.PI * 2, x = Math.cos(a) * .935, y = Math.sin(a) * .935;
-    screws.push(new CylinderGeometry(.026, .026, .022, 20).rotateX(Math.PI / 2).translate(x, y, .058));
-    sockets.push(new CylinderGeometry(.013, .013, .004, 6).rotateX(Math.PI / 2).translate(x, y, .070));
-    if (i % 2) continue;
-    frame.push(new BoxGeometry(.09, .58, .03).applyMatrix4(new Matrix4().makeRotationX(.66))
-      .translate(0, .60, -.25).rotateZ(a - Math.PI / 2));
+/** Puff up a flat outline, like a foil balloon. */
+function puff(part, around, up) {
+  const spots = [], faces = [];
+  for (let j = 0; j <= up; j++) {
+    const tilt = j / up * Math.PI;
+    for (let i = 0; i < around; i++) {
+      const [x, y] = edge(part, i / around * Math.PI * 2 + .0001, Math.sin(tilt) ** .92);
+      spots.push(x, y, Math.cos(tilt) * part.thick + (part.z ?? 0));
+      if (j === up) continue;
+      const a = j * around + i, b = j * around + (i + 1) % around;
+      faces.push(a, a + around, b, b, a + around, b + around);
+    }
   }
-  return { ring, surround, cone, cap, screws: mergeGeometries(screws), sockets: mergeGeometries(sockets), frame: mergeGeometries(frame) };
+  let geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(new Float32Array(spots), 3));
+  geometry.setIndex(faces);
+  geometry = mergeVertices(geometry, 1e-4);
+  geometry.computeVertexNormals();
+  return geometry;
 }
 
-function ribs() {                        // the pressed rings on a paper cone
-  const c = document.createElement('canvas');
-  c.width = 4; c.height = 512;
-  const ctx = c.getContext('2d');
-  for (let y = 0; y < 512; y++) {
-    const v = 128 + 62 * Math.sin(y / 512 * Math.PI * 2 * 15) + (Math.sin(y * 91.7) * 9);
-    ctx.fillStyle = `rgb(${v | 0},${v | 0},${v | 0})`;
-    ctx.fillRect(0, y, 4, 1);
-  }
-  return new CanvasTexture(c);
-}
-
-function studio(renderer) {              // a grey room with a few soft lights, for the reflections
+function studio(renderer) {              // a pink room with soft lights, for the shine
   const room = new Scene();
-  room.add(new Mesh(new SphereGeometry(20, 32, 16), new MeshBasicMaterial({ color: '#4c4d4b', side: BackSide })));
-  for (const [x, y, z, w, h, power] of [[-9, 9, 9, 9, 5, 7], [11, 3, 7, 3, 12, 3], [0, -11, 8, 14, 3, 1.4], [3, 13, 2, 8, 3, 4]]) {
+  room.add(new Mesh(new SphereGeometry(20, 32, 16), new MeshBasicMaterial({ color: '#d98ba8', side: BackSide })));
+  for (const [x, y, z, w, h, power] of [[-8, 10, 9, 8, 5, 9], [11, 4, 8, 2.5, 11, 5], [0, -11, 7, 14, 3, 1.5], [2, 14, 1, 10, 4, 5]]) {
     const light = new Mesh(new PlaneGeometry(w, h), new MeshBasicMaterial({ color: new Color(power, power, power), side: DoubleSide }));
     light.position.set(x, y, z);
     light.lookAt(0, 0, 0);
     room.add(light);
   }
-  const generator = new PMREMGenerator(renderer), map = generator.fromScene(room, .02).texture;
+  const generator = new PMREMGenerator(renderer), map = generator.fromScene(room, .015).texture;
   generator.dispose();
   return map;
 }
 
-/** A conversation: voices mostly take turns, and now and then talk at once. */
-function speaking(voice, time) {
-  const at = ((time / 2.1 + [0, 1, 2, 3][voice]) % 4 + 4) % 4;
-  const turn = Math.max(0, Math.sin(Math.PI * Math.min(1, at / 1.25))) * (at < 1.25 ? 1 : 0);
-  return turn * (.55 + .45 * Math.sin(time * 9.3 + voice * 2)) + .04;
+function letterFace(letter) {
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#fffaf5';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.fillStyle = '#9c0024';
+  ctx.font = '190px "Bagel Fat One"';
+  ctx.textAlign = 'center';
+  const m = ctx.measureText(letter);
+  ctx.fillText(letter, 128, 128 + (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2);
+  const map = new CanvasTexture(c);
+  map.colorSpace = SRGBColorSpace;
+  map.anisotropy = 8;
+  return map;
 }
-const buzz = (voice, time) => Math.sin(time * (38 + [0, 14, 24, 36][voice])) * .7 + Math.sin(time * 17.3 + voice) * .3;
 
-// Setting up takes a while on a phone. Pausing between the parts keeps the page responsive.
-const breath = () => new Promise(done => setTimeout(done));
+/** A conversation: voices mostly take turns. */
+function speaking(voice, time) {
+  const at = ((time / 1.9 - voice) % 4 + 4) % 4;
+  return at < 1.2 ? Math.sin(Math.PI * at / 1.2) * (.6 + .4 * Math.sin(time * 11 + voice)) : 0;
+}
 
 export async function createScene(canvas) {
   let renderer;
   try {
-    renderer = new WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    renderer = new WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
   } catch {
     return null;
   }
@@ -84,166 +87,292 @@ export async function createScene(canvas) {
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const scene = new Scene(), camera = new PerspectiveCamera(24, 1, 1, 200), page = new Group();
-  scene.background = new Color(PAGE);
   scene.environment = studio(renderer);
-  scene.environmentIntensity = .95;
-  await breath();
+  scene.environmentIntensity = .85;
   scene.add(page);
+  await breath();
 
-  const key = new DirectionalLight('#fff4e4', 2.5);
+  const key = new DirectionalLight('#fff3ea', 2);
   key.castShadow = true;
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.radius = 5;
-  key.shadow.bias = -.002;
-  key.shadow.normalBias = .05;
+  key.shadow.radius = 7;
+  key.shadow.bias = -.001;
+  key.shadow.normalBias = .03;
   scene.add(key, key.target);
+  const paper = new Mesh(new PlaneGeometry(1, 1), new ShadowMaterial({ color: '#8a0f3c', opacity: .26 }));
+  paper.receiveShadow = true;
+  scene.add(paper);
 
-  const both = { side: DoubleSide };
-  const metal = new MeshPhysicalMaterial({ ...both, color: '#d2d3cf', metalness: 1, roughness: .38, anisotropy: .75 });
-  const steel = new MeshPhysicalMaterial({ ...both, color: '#8d8e8a', metalness: 1, roughness: .3 });
-  const rubber = new MeshPhysicalMaterial({ ...both, color: '#0d0e0d', roughness: .46, clearcoat: .3, clearcoatRoughness: .5 });
-  const iron = new MeshStandardMaterial({ ...both, color: '#242523', roughness: .55, metalness: .5 });
-  const socket = new MeshBasicMaterial({ color: '#0b0b0a' });
-  const wallInside = new MeshStandardMaterial({ ...both, color: '#a9aaa5', roughness: .8 });
-  const floorInside = new MeshBasicMaterial({ color: '#131412' });
-  const flat = new MeshBasicMaterial({ color: PAGE }), shade = new ShadowMaterial({ color: '#1c1e1a', opacity: .40 });
-  const grooves = ribs(), parts = shapes();
+  const gloss = (color, light, extra) => new MeshPhysicalMaterial({
+    color, roughness: .22, clearcoat: 1, clearcoatRoughness: .06, sheen: 1, sheenColor: light, sheenRoughness: .35, ...extra });
+  const yolk = gloss('#ffd84a', '#fff6c8');
+  const kinds = CHARMS.map(({ color, light, parts, name }) => {
+    const material = gloss(color, light, name === 'bow' ? { roughness: .34 } : {});
+    const body = (a, b) => mergeGeometries(parts.filter(p => !p.center).map(p => puff(p, a, b)));
+    const center = parts.find(p => p.center);
+    return { material, large: body(160, 56), small: body(64, 24), center: center && puff(center, 48, 24) };
+  });
   await breath();
-  const tube = lathe([[1, 0], [.99, -.012], [.985, -.03], [.985, -.8]]), disc = new CircleGeometry(1.01, 128);
-  const shallow = lathe([[1, 0], [.996, -.006], [.994, -.014], [.994, -.17]], 192);
+  const pearl = new MeshPhysicalMaterial({ color: '#fff4f0', roughness: .24, clearcoat: 1, clearcoatRoughness: .12,
+    iridescence: .7, iridescenceIOR: 1.5, iridescenceThicknessMinimum: 180, iridescenceThicknessMaximum: 420, sheen: .6, sheenColor: '#ffd5e4' });
+  const seeds = [gloss('#d9002f', '#ff8fa6'), gloss('#ffc81f', '#fff3b0'), gloss('#ff6ba3', '#ffd0e2')];
+  const cotton = new MeshPhysicalMaterial({ color: '#b3002c', roughness: .7 });
+  const silver = new MeshPhysicalMaterial({ color: '#f2dfe2', metalness: 1, roughness: .16 });
+  const ball = new SphereGeometry(1, 40, 24), hoop = new TorusGeometry(.13, .024, 14, 48), cube = new RoundedBoxGeometry(1, 1, 1, 5, .2);
+  const line = new CylinderGeometry(.013, .013, 1, 8).translate(0, -.5, 0);
+  const plain = new MeshPhysicalMaterial({ color: '#fffaf5', roughness: .25, clearcoat: 1, clearcoatRoughness: .08 });
+  const faces = new Map([...new Set(NAME)].map(letter => [letter, new MeshPhysicalMaterial({
+    map: letterFace(letter), roughness: .25, clearcoat: 1, clearcoatRoughness: .08 })]));
 
-  const panel = new Mesh(new PlaneGeometry(1, 1), flat), cast = new Mesh(panel.geometry, shade);
-  panel.castShadow = true;
-  cast.receiveShadow = true;
-  cast.position.z = .004;
-  page.add(panel, cast);
+  const solid = (geometry, material) => {
+    const mesh = new Mesh(geometry, material);
+    mesh.castShadow = true;              // shadows fall on the page only, which keeps the edges clean
+    return mesh;
+  };
+  const charm = (voice, size) => {
+    const group = new Group(), kind = kinds[voice];
+    group.add(solid(kind[size], kind.material));
+    if (kind.center) group.add(solid(kind.center, yolk));
+    return group;
+  };
 
-  let items = [], W = 1, H = 1, tall = 1, chosen = 1, still = false, paused = false;
-  let frame = 0, last = 0, time = 3, began = 0, signature = '', ready = false;
+  let strands = [], pendants = [], W = 1, H = 1, chosen = 1, still = false, paused = false, ready = false;
+  let frame = 0, last = 0, time = 0, began = 0, signature = '', lastScroll = scrollY;
 
-  function makeDriver(el) {
-    const group = new Group(), cone = new Group();
-    const paper = new MeshStandardMaterial({ ...both, color: PAPER, roughness: .8, bumpMap: grooves, bumpScale: 1.6 });
-    const dome = new MeshPhysicalMaterial({ ...both, color: PAPER, roughness: .4, clearcoat: .5, clearcoatRoughness: .35 });
-    const add = (to, geometry, material, shadow = true) => {
-      const mesh = new Mesh(geometry, material);
-      mesh.castShadow = mesh.receiveShadow = shadow;
-      to.add(mesh);
-    };
-    add(group, parts.ring, metal); add(group, parts.surround, rubber); add(group, parts.frame, iron);
-    add(group, parts.screws, steel, false); add(group, parts.sockets, socket, false);
-    add(cone, parts.cone, paper); add(cone, parts.cap, dome);
-    group.add(cone);
+  /* Strings: a hanging curve, plus a few waves that ring like a plucked string. */
+  const point = (s, u) => {
+    let y = s.y0 + (s.y1 - s.y0) * u - s.sag * 4 * u * (1 - u);
+    for (let k = 0; k < 4; k++) y += s.wave[k] * Math.sin((k + 1) * Math.PI * u);
+    return [s.x0 + (s.x1 - s.x0) * u, y];
+  };
+  const pluck = (s, u, force) => { for (let k = 0; k < 4; k++) s.speed[k] += force * Math.sin((k + 1) * Math.PI * u) / (k + 1); };
+  const THREAD = 120, SIDES = 7;
+
+  function makeStrand(el) {
+    const group = new Group(), geometry = new BufferGeometry(), faces = [];
+    const normals = new Float32Array((THREAD + 1) * SIDES * 3);
+    for (let i = 0; i <= THREAD; i++) for (let j = 0; j < SIDES; j++) {
+      const a = j / SIDES * Math.PI * 2;
+      normals.set([0, Math.cos(a), Math.sin(a)], (i * SIDES + j) * 3);
+      if (i === THREAD) continue;
+      const p = i * SIDES + j, q = i * SIDES + (j + 1) % SIDES;
+      faces.push(p, q, p + SIDES, q, q + SIDES, p + SIDES);
+    }
+    geometry.setAttribute('position', new BufferAttribute(new Float32Array(normals.length), 3));
+    geometry.setAttribute('normal', new BufferAttribute(normals, 3));
+    geometry.setIndex(faces);
+    const thread = solid(geometry, cotton);
+    thread.frustumCulled = false;
+    group.add(thread);
     page.add(group);
-    return { el, group, cone, paper, dome, voice: +el.dataset.voice, role: el.dataset.driver, out: 0, speed: 0, warm: 0 };
+    return { el, role: el.dataset.strand, group, geometry, beads: [], wave: [0, 0, 0, 0], speed: [0, 0, 0, 0], seen: false };
+  }
+
+  /** What goes on a string, from its middle outwards: [what, width, value]. */
+  function recipe(role) {
+    const rest = i => [['pearl', .46], ['seed', .26, i], ['pearl', .46], ['seed', .26, i + 1]][i % 4];
+    if (role === 'name') {
+      const side = Array.from({ length: 60 }, (_, i) => rest(i));
+      return { middle: [...NAME].map(l => ['letter', 1, l]), left: side, right: side };
+    }
+    const talk = from => Array.from({ length: 50 }, (_, i) => TALK[(from + i) % TALK.length])
+      .flatMap((voice, i) => [['voice', 1, voice], ['pearl', .34]]);
+    return { middle: [['pearl', .34]], left: talk(5), right: talk(0) };
+  }
+
+  function fill(s) {
+    for (const bead of s.beads) s.group.remove(bead.object);
+    s.beads = [];
+    // Measure along the curve, so beads touch each other however steep it is
+    const table = [0];
+    let [px, py] = point(s, 0);
+    for (let i = 1; i <= 400; i++) {
+      const [x, y] = point(s, i / 400);
+      table.push(table[i - 1] + Math.hypot(x - px, y - py));
+      [px, py] = [x, y];
+    }
+    const whole = table[400], at = d => {
+      const i = Math.min(399, Math.max(0, table.findIndex(v => v > d) - 1));
+      return (i + (d - table[i]) / (table[i + 1] - table[i])) / 400;
+    };
+    const put = ([what, width, value], d) => {
+      if (d < 0 || d > whole) return;
+      const n = s.beads.length, turn = [(n * 37 % 17 / 17 - .5) * .5, (n * 53 % 19 / 19 - .5) * .7];
+      let object;
+      if (what === 'letter') object = solid(cube, [plain, plain, plain, plain, faces.get(value), plain]);
+      else if (what === 'voice') object = charm(value, 'small');
+      else object = solid(ball, what === 'pearl' ? pearl : seeds[value % 3]);
+      const scale = s.bead * (what === 'letter' ? .95 : what === 'voice' ? .56 : width / 2);
+      s.group.add(object);
+      s.beads.push({ object, what, voice: what === 'voice' ? value : -1, u: at(d), scale, grow: 1, speed: 0, fallen: -1,
+        turn: what === 'letter' ? turn.map(v => v * .32) : turn, drift: n * 29 % 11 / 11 - .5 });
+    };
+    const { middle, left, right } = recipe(s.role), gap = s.bead * .015;
+    const length = middle.reduce((sum, b) => sum + b[1] * s.bead + gap, 0);
+    let d = whole / 2 - length / 2;
+    const start = d;
+    for (const [list, sign] of [[middle, 1], [right, 1], [left, -1]]) {
+      if (sign < 0) d = start;
+      for (const b of list) { put(b, d + sign * b[1] * s.bead / 2); d += sign * (b[1] * s.bead + gap); }
+    }
   }
 
   function layout() {
     W = document.documentElement.clientWidth;
     H = canvas.clientHeight;
-    renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+    const strandEls = [...document.querySelectorAll('[data-strand]')], charmEls = [...document.querySelectorAll('[data-charm]')];
+    const boxes = [...strandEls, ...charmEls].map(el => {
+      const b = el.getBoundingClientRect();
+      return [b.left, b.top + scrollY, b.width, b.height].map(v => v / PX);
+    });
+    const next = JSON.stringify([W, H, boxes]);
+    if (next === signature) return;
+    signature = next;
+    renderer.setPixelRatio(Math.min(Math.max(devicePixelRatio || 1, 1.5), 2));
     renderer.setSize(W, H, false);
     camera.aspect = W / H;
     camera.position.z = H / 2 / PX / Math.tan(12 * Math.PI / 180);
     camera.updateProjectionMatrix();
-    const half = Math.max(W, H) / 2 / PX * 1.25;
-    key.position.set(-.55 * half * 2, .78 * half * 2, 1.15 * half * 2);
+    paper.scale.set(W / PX + 2, H / PX + 2, 1);
+    const half = Math.max(W, H) / 2 / PX * 1.3;
+    key.position.set(-.5 * half * 2, .95 * half * 2, 1.5 * half * 2);
     Object.assign(key.shadow.camera, { left: -half, right: half, top: half, bottom: -half, near: .5, far: half * 7 });
     key.shadow.camera.updateProjectionMatrix();
 
-    const old = new Map(items.map(item => [item.el, item]));
-    const els = [...document.querySelectorAll('[data-driver], [data-well]')];
-    for (const item of items) if (!els.includes(item.el)) page.remove(item.group, item.hole);
-    tall = document.documentElement.scrollHeight;
-    const outline = new Shape([[-8, 1], [W / PX + 8, 1], [W / PX + 8, -tall / PX - 1], [-8, -tall / PX - 1]].map(p => new Vector2(...p)));
-    items = els.map(el => {
-      const box = el.getBoundingClientRect(), well = 'well' in el.dataset;
-      const item = old.get(el) ?? (well ? { el, well, group: new Group() } : makeDriver(el));
-      if (!item.hole) {
-        item.hole = new Group();
-        const inside = new Mesh(well ? shallow : tube, wallInside), floor = new Mesh(disc, floorInside);
-        inside.receiveShadow = true;
-        floor.position.z = well ? -.165 : -.78;
-        item.hole.add(inside, floor);
-        page.add(item.hole);
-      }
-      item.x = (box.left + box.width / 2) / PX;
-      item.y = -(box.top + scrollY + box.height / 2) / PX;
-      item.r = box.width / 2 / PX / (well ? 1 : RIM);
-      item.hole.position.set(item.x, item.y, 0);
-      item.hole.scale.setScalar(item.r);
-      const hole = new Path();
-      hole.absarc(item.x, item.y, item.r, 0, Math.PI * 2, true);
-      outline.holes.push(hole);
-      return item;
+    strandEls.forEach((el, i) => {
+      const s = strands[i] ??= makeStrand(el), [x, y, w, h] = boxes[i], from = +el.dataset.from, to = +el.dataset.to;
+      const waves = s.wave;
+      s.wave = [0, 0, 0, 0];
+      Object.assign(s, { x0: x - .6, x1: x + w + .6, y0: -(y + from * h), y1: -(y + to * h), top: -y, bottom: -(y + h) });
+      s.sag = h - (from + to) / 2 * h;
+      s.bead = parseFloat(getComputedStyle(el).getPropertyValue('--bead')) / PX;
+      fill(s);
+      s.wave = waves;
     });
-    const next = JSON.stringify([W, tall, items.map(i => [i.x, i.y, i.r])]);
-    if (next !== signature) {
-      signature = next;
-      panel.geometry.dispose();
-      panel.geometry = cast.geometry = new ShapeGeometry(outline, 72);
-    }
+    charmEls.forEach((el, i) => {
+      const voice = +el.dataset.charm, [x, y, w, h] = boxes[strandEls.length + i];
+      let p = pendants[i];
+      if (!p) {
+        p = pendants[i] = { voice, root: new Group(), body: charm(voice, 'large'), thread: solid(line, cotton), ring: solid(hoop, silver),
+          angle: 0, spin: 0, tip: 0, tipSpin: 0, fallen: -1, grow: 1, speed: 0 };
+        p.root.add(p.thread, p.ring, p.body);
+        page.add(p.root);
+      }
+      p.r = w / 2;
+      p.x = x + w / 2;
+      p.u = (p.x - strands[0].x0) / (strands[0].x1 - strands[0].x0);
+      const [, hang] = point({ ...strands[0], wave: [0, 0, 0, 0] }, p.u);
+      const ring = Math.max(.55, Math.min(1, p.r));
+      p.length = Math.max(.1, hang + y + h / 2 - p.r * CHARMS[voice].top - .1 * ring);
+      p.ring.scale.setScalar(ring);
+      p.ring.position.y = -p.length - .1 * ring;
+      p.thread.scale.y = p.length;
+      p.rest = -p.length - .1 * ring - p.r * CHARMS[voice].top;
+    });
     wake();
   }
 
-  /** Where each driver should be: seated, or out of its hole. */
-  function aim(item) {
-    if (item.role === 'hero') return item.voice === chosen && (still || performance.now() - began > 1100);
-    return item.role === 'muted' && item.voice === chosen;
+  const since = () => still ? 99 : (performance.now() - began) / 1000;
+
+  /** Falling off, and popping back on again. Returns the drop, or null once out of sight. */
+  function drop(item, gone, dt) {
+    if (gone) {
+      if (item.fallen < 0) item.fallen = still ? 9 : 0;
+      else item.fallen += dt;
+      return item.fallen > 1.6 ? null : GRAVITY / 2 * item.fallen ** 2;
+    }
+    if (item.fallen >= 0) { item.fallen = -1; item.grow = still ? 1 : 0; item.speed = 0; }
+    item.speed += ((1 - item.grow) * 190 - item.speed * 15) * dt;
+    item.grow += item.speed * dt;
+    return 0;
   }
 
-  function pose(item) {
-    const { group, role, out, r } = item;
-    if (role !== 'hero') {               // in the story the driver is simply gone
-      group.visible = out < .98;
-      group.position.set(item.x, item.y, out * 3);
-      group.scale.setScalar(r * (1 - out * .15));
-      group.rotation.set(-out * .5, out * .4, 0);
-      return;
+  function ring(s, dt) {                 // let the waves of a string swing and settle
+    for (let k = 0; k < 4; k++) {
+      const breeze = k < 2 ? Math.sin(time * (.7 + k * .35) + k + s.y0) * .03 * s.sag : 0;
+      const pull = (4.2 * (k + 1)) ** 2;
+      s.speed[k] += ((breeze - s.wave[k]) * pull - s.speed[k] * 2.1) * dt;
+      s.wave[k] += s.speed[k] * dt;
     }
-    // Ease straight forward first, then tip over and come to rest at the parking spot
-    const lift = Math.min(1, out * 2), go = Math.max(0, out * 1.35 - .35), swing = go * go * (3 - 2 * go);
-    const spot = item.el.parentElement.querySelector('[data-park]').getBoundingClientRect();
-    const size = Math.min(1, 1.5 / r);                   // the largest one would cover the rest
-    const px = (spot.left + spot.width / 2) / PX, py = -(spot.top + scrollY + spot.height / 2) / PX;
-    group.visible = true;
-    group.position.set(item.x + (px - item.x) * swing, item.y + (py - item.y) * swing, r * (lift * .85 + swing * .3));
-    group.rotation.set(-.42 * swing, .60 * swing, .2 * swing);
-    group.scale.setScalar(r * (1 + (size - 1) * swing));
+  }
+
+  function drawStrand(s, dt) {
+    const spots = s.geometry.attributes.position;
+    for (let i = 0; i <= THREAD; i++) {
+      const [x, y] = point(s, i / THREAD);
+      for (let j = 0; j < SIDES; j++) {
+        const a = j / SIDES * Math.PI * 2;
+        spots.setXYZ(i * SIDES + j, x, y + Math.cos(a) * .014, s.depth + Math.sin(a) * .014);
+      }
+    }
+    spots.needsUpdate = true;
+    // A playhead runs along the string, and each bead speaks up as it passes
+    const head = (time / 6.5 % 1.25 - .12);
+    for (const bead of s.beads) {
+      const { object, u } = bead, mine = bead.voice === chosen;
+      const fall = drop(bead, mine && s.role === 'muted' && s.seen, dt);
+      object.visible = fall !== null;
+      if (fall === null) continue;
+      const [x, y] = point(s, u), [x2, y2] = point(s, u + .002);
+      const near = s.role === 'name' || still ? 0 : Math.exp(-((((u - head) * (s.x1 - s.x0)) / (s.bead * 1.1)) ** 2));
+      bead.pick = (bead.pick ?? 0) + ((s.role === 'chosen' && bead.voice >= 0 ? (mine ? 1 : -1) : 0) - (bead.pick ?? 0)) * (still ? 1 : 1 - Math.exp(-dt * 8));
+      const size = bead.scale * bead.grow * (1 + (bead.voice >= 0 ? near * .28 : 0) + (bead.pick > 0 ? bead.pick * .3 : bead.pick * .22));
+      object.position.set(x + bead.drift * Math.max(0, bead.fallen), y - fall, s.depth + Math.max(0, bead.pick) * .25 + (fall ? .2 : 0));
+      object.rotation.set(bead.turn[0] + fall * .25, bead.turn[1] + fall * .15,
+        Math.atan2(y2 - y, x2 - x) + (mine && s.role === 'chosen' && !still ? Math.sin(time * 5 + u * 40) * .14 : 0) + bead.drift * fall * .6);
+      object.scale.setScalar(Math.max(.001, size));
+    }
+  }
+
+  function drawPendant(p, dt, home) {
+    const gone = p.voice === chosen && since() > 2.3;
+    if (gone && p.fallen < 0 && !still) { p.spin += (p.voice % 2 ? -1 : 1) * 1.1; pluck(home, p.u, 1.1); }
+    const fall = drop(p, gone, dt);
+    const pull = GRAVITY * .55 / (p.length + p.r * (gone ? .1 : .7));
+    p.spin += (-pull * p.angle - p.spin * .9 + Math.sin(time * .8 + p.voice * 1.7) * .05) * dt;
+    p.angle += p.spin * dt;
+    p.tipSpin += (-pull * p.tip - p.tipSpin * 1.1) * dt;
+    p.tip += p.tipSpin * dt;
+    const [x, y] = point(home, p.u);
+    p.root.position.set(x, y, home.depth);
+    p.root.rotation.set(p.tip, 0, p.angle);
+    p.body.visible = fall !== null;
+    if (fall === null) return;
+    const loud = gone || still ? 0 : speaking(p.voice, time);
+    p.body.position.set(0, p.rest - fall, .02 + fall * .1);
+    p.body.rotation.set(fall * .22, still ? -.18 + p.voice * .1 : Math.sin(time * .55 + p.voice * 2.1) * .34, fall * .12 * (p.voice % 2 ? 1 : -1));
+    p.body.scale.setScalar(Math.max(.001, p.r * p.grow * (1 + loud * .07)));
   }
 
   function step(now) {
     frame = 0;
-    const dt = Math.min((now - last) / 1000, .05);
+    const real = Math.min((now - last) / 1000, .05), dt = still ? 0 : real;
     last = now;
     if (!still && !paused) time += dt;
     page.position.set(-W / 2 / PX, (H / 2 + scrollY) / PX, 0);
-    const top = -(scrollY - H * .25) / PX, bottom = -(scrollY + H * 1.25) / PX;
+    const moved = scrollY - lastScroll;
+    lastScroll = scrollY;
+    const top = -(scrollY - H * .2) / PX, bottom = -(scrollY + H * 1.2) / PX;
     let busy = false;
-    for (const item of items) {
-      const near = item.y - item.r * 1.2 < top && item.y + item.r * 1.2 > bottom;
-      item.hole.visible = near;
-      if (item.well) continue;
-      const goal = aim(item) ? 1 : 0;
-      if (still) item.out = goal;
-      else {                             // critically damped, like something with weight
-        const pull = item.role === 'hero' ? 3.4 : 6;
-        item.speed += (pull * pull * (goal - item.out) - 2 * pull * item.speed) * dt;
-        item.out += item.speed * dt;
-      }
-      if (Math.abs(goal - item.out) > .001) busy = true;
-      if (!near && item.role !== 'hero') { item.group.visible = false; continue; }
-      pose(item);
-      const marked = item.voice === chosen && item.role !== 'all';
-      item.warm += ((marked ? 1 : 0) - item.warm) * (still ? 1 : 1 - Math.exp(-dt * 7));
-      item.paper.color.lerpColors(PAPER, ORANGE, item.warm);
-      item.dome.color.copy(item.paper.color);
-      const loud = still || goal ? 0 : item.role === 'chosen' ? (item.voice === chosen ? .8 : .0)
-        : item.role === 'all' ? .55 + .3 * Math.sin(time * 5 + item.voice) : speaking(item.voice, time);
-      item.cone.position.z = loud * buzz(item.voice, time) * .055;
+    strands.forEach((s, i) => {
+      s.depth = .42;
+      const near = s.bottom < top && s.top > bottom;
+      s.group.visible = near;
+      if (i === 0) for (const p of pendants) p.root.visible = near || s.bottom - 5 < top && s.top > bottom;
+      if (!near && i) return;
+      const middle = -(s.top + s.bottom) / 2 * PX - scrollY;
+      if (still || middle < H * .62) s.seen = true;
+      if (!still) { s.speed[0] += moved * .0016; ring(s, real); }
+      if (s.speed.some(v => Math.abs(v) > .004)) busy = true;
+      drawStrand(s, dt);
+    });
+    if (pendants[0]?.root.visible) for (const p of pendants) {
+      p.tipSpin += moved * .0009;
+      drawPendant(p, dt, strands[0]);
+      if (Math.abs(p.spin) > .01 || p.fallen >= 0 && p.fallen < 1.7) busy = true;
     }
     renderer.render(scene, camera);
-    if (!still && (!paused || busy)) wake();
+    if (!still && (!paused || busy || since() < 5)) wake();
   }
   function wake() {
     if (!ready || frame || document.hidden) return;
@@ -251,20 +380,47 @@ export async function createScene(canvas) {
     frame = requestAnimationFrame(step);
   }
 
+  let px = 0, py = 0;
+  function touch(event) {                // brushing past a string or a charm sets it swinging
+    const x = event.clientX / PX, y = -(event.clientY + scrollY) / PX, vx = x - px, vy = y - py;
+    [px, py] = [x, y];
+    if (still || paused || Math.hypot(vx, vy) > 2) return;
+    for (const s of strands) {
+      const u = (x - s.x0) / (s.x1 - s.x0);
+      if (s.group.visible && u > 0 && u < 1 && Math.abs(point(s, u)[1] - y) < s.bead) pluck(s, u, vy * 2.2);
+    }
+    for (const p of pendants) {
+      if (Math.hypot(x - p.x, y - (p.root.position.y + p.rest)) < p.r * 1.1) { p.spin += vx * 1.3; p.tipSpin -= vy * .8; }
+    }
+  }
+
   const resize = new ResizeObserver(layout);
   resize.observe(document.body);
   addEventListener('resize', layout);
   addEventListener('scroll', wake, { passive: true });
+  addEventListener('pointermove', touch, { passive: true });
   document.addEventListener('visibilitychange', wake);
   layout();
+  for (const s of strands) s.depth = .42;
+  await breath();
   await renderer.compileAsync(scene, camera);
   ready = true;
   began = performance.now();
+  // The opening: the bracelet drops into place and swings until it settles
+  strands[0].wave[0] = strands[0].sag * 1.15;
+  pendants.forEach((p, i) => { p.angle = (i % 2 ? -1 : 1) * (.32 - i * .04); });
   wake();
 
   return {
     choose(voice) { chosen = voice; wake(); },
-    setStill(value) { still = value; wake(); },
+    setStill(value) {
+      still = value;
+      if (still) {
+        for (const s of strands) { s.wave.fill(0); s.speed.fill(0); }
+        for (const p of pendants) p.angle = p.spin = p.tip = p.tipSpin = 0;
+      }
+      wake();
+    },
     setPaused(value) { paused = value; wake(); },
     destroy() {
       cancelAnimationFrame(frame);
@@ -272,6 +428,7 @@ export async function createScene(canvas) {
       resize.disconnect();
       removeEventListener('resize', layout);
       removeEventListener('scroll', wake);
+      removeEventListener('pointermove', touch);
       document.removeEventListener('visibilitychange', wake);
       renderer.dispose();
     },
