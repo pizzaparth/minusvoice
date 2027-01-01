@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "minusvoice"
-version = "0.1.0"
+version = "0.2.0"
 description = "Mute one person's voice in a video"
 readme = "README.md"
 license = "MIT"
@@ -18,6 +18,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+
+[project.urls]
+Source = "https://github.com/pizzaparth/minusvoice"
+Changelog = "https://github.com/pizzaparth/minusvoice/blob/main/CHANGELOG.md"
 
 [project.scripts]
 minusvoice = "minusvoice:main"
