@@ -77,7 +77,8 @@ def test_mutes_only_where_target_is_alone():
 
 def test_everything_outside_the_fades_is_bit_identical():
     audio = noise(3, channels=2)
-    clean, _, _ = minusvoice.mute(audio, SR, TURNS, "A")
+    fill = noise(3, channels=2, seed=2)
+    clean, _, _ = minusvoice.mute(audio, SR, TURNS, "A", fill)
     assert clean.dtype == audio.dtype
     edge = int(0.01 * SR)
     for start, end in [(1.0, 2.0), (2.5, 3.0)]:
@@ -95,11 +96,40 @@ def test_turns_past_the_end_are_clipped():
     assert len(clean) == SR and muted == 0.5
 
 
+# Room tone
+
+def test_room_tone_matches_level_and_stereo_image():
+    audio = np.hstack([noise(6), noise(6) * 0.5])
+    audio[2 * SR:4 * SR] += 0.5
+    tone = minusvoice.room_tone(audio, SR, [(2.0, 4.0, "A")])
+    assert tone.shape == audio.shape
+    assert level(tone[:, 0], 0, 6) == pytest.approx(0.05, rel=0.1)
+    assert level(tone[:, 1], 0, 6) == pytest.approx(0.025, rel=0.1)
+    assert np.corrcoef(tone.T)[0, 1] > 0.99
+    # Steady all the way through, including the first and last moments
+    assert level(tone[:, 0], 0, 0.1) == pytest.approx(0.05, rel=0.3)
+    assert level(tone[:, 0], 5.9, 6) == pytest.approx(0.05, rel=0.3)
+
+
+def test_room_tone_needs_a_pause():
+    audio = noise(3)
+    assert minusvoice.room_tone(audio, SR, [(0.0, 2.9, "A")]) is None
+    assert minusvoice.room_tone(np.zeros_like(audio), SR, [(0.0, 1.0, "A")]) is None
+
+
+def test_room_tone_does_not_contain_speech():
+    audio = noise(6, rms=0.001)
+    t = np.arange(2 * SR) / SR
+    audio[2 * SR:4 * SR, 0] += np.sin(2 * np.pi * 440 * t).astype("float32")
+    tone = minusvoice.room_tone(audio, SR, [(2.0, 4.0, "A")])
+    assert np.abs(tone).max() < 0.01
+
+
 # The command
 
 def test_end_to_end(video, tmp_path, turns):
     before = hashlib.md5(video.read_bytes()).hexdigest()
-    minusvoice.main([str(video), "-s", "A"])
+    minusvoice.main([str(video), "-s", "A", "--silence"])
     output = tmp_path / "in.muted.mp4"
 
     wav = tmp_path / "out.wav"
@@ -115,7 +145,7 @@ def test_end_to_end(video, tmp_path, turns):
 
 
 def test_sound_stays_in_sync(video, tmp_path, turns):
-    minusvoice.main([str(video), "-s", "A"])
+    minusvoice.main([str(video), "-s", "A", "--silence"])
     tracks = []
     for name in ("in.mp4", "in.muted.mp4"):
         minusvoice.extract_audio(tmp_path / name, tmp_path / "a.wav")
@@ -132,6 +162,23 @@ def test_audio_that_starts_late_stays_late(tmp_path):
     audio, _ = sf.read(tmp_path / "a.wav")
     assert level(audio, 0, 0.95) == 0
     assert level(audio, 1.05, 1.9) > 0.01
+
+
+def test_gaps_are_filled_unless_silence_is_asked_for(video, tmp_path, turns):
+    levels = {}
+    for name, options in (("filled", []), ("silent", ["--silence"])):
+        out = tmp_path / f"{name}.mp4"
+        minusvoice.main([str(video), "-s", "A", "-o", str(out), *options])
+        minusvoice.extract_audio(out, tmp_path / "a.wav")
+        levels[name] = level(sf.read(tmp_path / "a.wav")[0], 0.2, 0.8)
+    assert levels["filled"] > 0.01
+    assert levels["silent"] < 0.0001
+
+
+def test_says_when_gaps_are_silent(video, monkeypatch, capsys):
+    monkeypatch.setattr(minusvoice, "diarize", lambda *args: [(0.0, 3.0, "A")])
+    minusvoice.main([str(video), "-s", "A"])
+    assert "gaps are silent" in capsys.readouterr().out
 
 
 def test_lists_speakers(video, turns, capsys):

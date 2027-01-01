@@ -113,8 +113,37 @@ def mask_of(turns, length, sr, margin=0.0):
     return mask
 
 
-def mute(audio, sr, turns, target, fade=0.01):
-    """Silence regions where only `target` speaks.
+def room_tone(audio, sr, turns, seed=0):
+    """Make background sound to put in the gaps, or return None if there is no example of it.
+
+    Takes short frames from the quieter moments when nobody speaks, and overlaps them in
+    random order with their phases scrambled. That keeps the colour, level and stereo
+    image of the room, without an audible loop or any recognisable sound.
+    """
+    size = 2 * max(1, int(0.04 * sr))
+    hop = size // 2
+    silent = ~mask_of(turns, len(audio), sr, margin=0.15)
+    starts = [i for i in range(0, len(audio) - size + 1, hop) if silent[i:i + size].all()]
+    levels = np.array([np.sqrt(np.mean(audio[i:i + size] ** 2)) for i in starts])
+    if len(starts) < 5 or np.median(levels) == 0:
+        return None
+    quiet = [i for i, level in zip(starts, levels) if 0 < level <= np.median(levels)]
+
+    rng = np.random.default_rng(seed)
+    window = np.sin(np.pi * (np.arange(size) + 0.5) / size)[:, None]  # squares sum to 1
+    tone = np.zeros((len(audio) + 2 * size, audio.shape[1]), dtype=np.float32)
+    for at in range(0, len(audio) + hop, hop):
+        i = rng.choice(quiet)
+        spectrum = np.fft.rfft(audio[i:i + size] * window, axis=0)
+        # One set of phases for all channels, so their relationship survives
+        spectrum *= np.exp(2j * np.pi * rng.random((len(spectrum), 1)))
+        # Scrambling spreads the windowed frame evenly, halving its power: sqrt(2) restores it
+        tone[at:at + size] += np.sqrt(2) * window * np.fft.irfft(spectrum, size, axis=0)
+    return tone[hop:hop + len(audio)]
+
+
+def mute(audio, sr, turns, target, fill=None, fade=0.01):
+    """Silence regions where only `target` speaks, or replace them with `fill`.
 
     Returns the new audio, the seconds muted, and the seconds left alone
     because someone else was speaking at the same time.
@@ -131,6 +160,8 @@ def mute(audio, sr, turns, target, fade=0.01):
     gain = ((total[n:] - total[:-n]) / n)[:, None]
 
     clean = audio * gain
+    if fill is not None:
+        clean += fill * (1 - gain)
     return clean.astype(audio.dtype), muted.sum() / sr, overlap.sum() / sr
 
 
@@ -154,6 +185,8 @@ def main(argv=None):
     parser.add_argument("-s", "--speaker", help="speaker to mute; leave out to list speakers")
     parser.add_argument("-o", "--output", type=Path, help="output file (default: <name>.muted.<ext>)")
     parser.add_argument("-n", "--num-speakers", type=int, help="number of speakers, if you know it")
+    parser.add_argument("--silence", action="store_true",
+                        help="leave the gaps silent instead of filling them with room tone")
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = parser.parse_args(argv)
 
@@ -186,13 +219,16 @@ def main(argv=None):
             print_speakers(turns)
             sys.exit(f"error: unknown speaker: {args.speaker}")
 
-        clean, muted, overlap = mute(audio, sr, turns, args.speaker)
+        fill = None if args.silence else room_tone(audio, sr, turns)
+        clean, muted, overlap = mute(audio, sr, turns, args.speaker, fill)
         sf.write(wav, clean, sr, subtype="FLOAT")
         replace_audio(args.video, wav, output)
 
     print(f"Wrote {output} ({muted:.1f} s muted)")
     if overlap:
         print(f"{args.speaker} is still audible for {overlap:.1f} s, while others are speaking.")
+    if fill is None and not args.silence:
+        print("The gaps are silent: no pause was long enough to copy room tone from.")
     if tracks > 1:
         print(f"Kept only the first of {tracks} audio tracks. The others may contain the voice.")
 
