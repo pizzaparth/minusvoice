@@ -1,54 +1,46 @@
 import { useEffect, useRef, useState } from 'react';
-import { CHARMS, path } from './charms.js';
+import { LENGTH, LINES, LOUDNESS, PEOPLE } from './demo.js';
+import { flat } from './mouth.js';
+import { createPlayer } from './player.js';
 
 const REPO = 'https://github.com/pizzaparth/minusvoice';
 const INSTALL = `pip install git+${REPO}`;
-// Example numbers for the chat. Total is muted plus overlap, as in the real output.
-const SPEAKERS = [
-  { total: 84.2, overlap: 4.8, listen: '0:12.4 - 0:31.0' },
-  { total: 51.7, overlap: 3.1, listen: '1:05.2 - 1:19.8' },
-  { total: 63.9, overlap: 5.3, listen: '2:20.6 - 2:38.1' },
-  { total: 22.4, overlap: 1.5, listen: '3:02.3 - 3:09.7' },
+const TYLER = 2;
+// Lip colour, tile colour, the tone a muted mouth fades to, and how full the lips are
+const LOOKS = [
+  { lips: '#c20a22', tile: '#b7cde2', gone: '#8eabc8', full: 1, gloss: true },
+  { lips: '#8a2f2b', tile: '#f0dc8b', gone: '#d3b85a', full: 1.12, gloss: true },
+  { lips: '#c98378', tile: '#5b1a24', gone: '#8a3540', full: .74, gloss: false },
 ];
-const STEPS = [
-  { role: 'all', from: .1, to: .42, title: 'Everyone’s on one string',
-    text: 'Your video has one soundtrack with everybody on it. minusvoice listens through and works out who talks when.' },
-  { role: 'chosen', from: .42, to: .1, title: 'Pick who’s going',
-    text: 'You get each person’s total time and a moment to listen to. Play it, hear who it is, and choose.' },
-  { role: 'muted', from: .1, to: .42, title: 'And they’re off',
-    text: 'Wherever only they talk, quiet room tone takes their place. Everyone else stays, and the picture isn’t touched.' },
-];
+const clock = seconds => `0:${String(Math.floor(seconds)).padStart(2, '0')}`;
 
-function useStage(canvas) {
-  const scene = useRef(null);
-  const [live, setLive] = useState(false);
-  useEffect(() => {
-    let mounted = true;
-    const calm = matchMedia('(prefers-reduced-motion: reduce)');
-    const settle = () => scene.current?.setStill(calm.matches);
-    // The words, and flat charms drawn in SVG, come first. The scene loads when the browser is idle.
-    const start = async () => {
-      const [{ createScene }] = await Promise.all([import('./scene.js'), document.fonts.load('40px "Bagel Fat One"')]);
-      if (!mounted) return;
-      const made = await createScene(canvas.current);
-      if (!made) return;                 // no WebGL: the flat charms stay
-      if (!mounted) return made.destroy();
-      scene.current = made;
-      settle();
-      setLive(true);
-    };
-    const idle = window.requestIdleCallback ?? (f => setTimeout(f, 200));
-    const wait = idle(start, { timeout: 1500 });
-    calm.addEventListener('change', settle);
-    return () => {
-      mounted = false;
-      (window.cancelIdleCallback ?? clearTimeout)(wait);
-      calm.removeEventListener('change', settle);
-      scene.current?.destroy();
-      scene.current = null;
-    };
-  }, []);
-  return [scene, live];
+// The recording as bars, each a tenth of a second wide
+const BARS = Math.floor(LOUDNESS[0].length / 2);
+const bars = person => Array.from({ length: BARS }, (_, i) => {
+  const high = Math.max(+LOUDNESS[person][i * 2], +LOUDNESS[person][i * 2 + 1]);
+  return high ? `M${i + .5} ${20 - high * 2}V${20 + high * 2}` : '';
+}).join('');
+const WAVES = PEOPLE.map((_, i) => bars(i));
+const ROOM = Array.from({ length: BARS }, (_, i) => `M${i + .5} ${19.2 - i * 7 % 3 * .25}V${20.8 + i * 7 % 3 * .25}`).join('');
+
+/** The sound of the scene. `colours` tells the voices apart, and `muted` takes one out. */
+function Wave({ colours, muted }) {
+  return (
+    <svg className="wave" viewBox={`0 0 ${BARS} 40`} preserveAspectRatio="none" aria-hidden="true">
+      <path d={ROOM} className="room" />
+      {WAVES.map((d, i) => muted !== i && <path key={i} d={d} style={colours && { stroke: `var(--voice-${i})` }} />)}
+    </svg>
+  );
+}
+
+function Mouth({ look, closed }) {
+  const [top, bottom, gap] = flat(closed ? { press: 1, full: look.full } : { open: .5, full: look.full });
+  return (
+    <svg viewBox="-1.05 -.75 2.1 1.9" aria-hidden="true">
+      {!closed && <path d={gap} fill="#1c0207" />}
+      <path d={top} fill={closed ? look.gone : look.lips} /><path d={bottom} fill={closed ? look.gone : look.lips} />
+    </svg>
+  );
 }
 
 function Copy({ text, label }) {
@@ -65,108 +57,187 @@ function Copy({ text, label }) {
   );
 }
 
-/** A flat charm. Without its colour it is only the outline of something missing. */
-function Charm({ voice, gone }) {
-  const { parts, color } = CHARMS[voice];
-  return (
-    <svg viewBox="-1.12 -1.12 2.24 2.24" aria-hidden="true" data-gone={gone || undefined}>
-      {parts.map((part, i) => <path key={i} d={path(part)} fill={part.center ? '#ffd84a' : color} />)}
-    </svg>
-  );
+/** What the person is saying, word by word. A muted person's words are blocked out. */
+function Caption({ person, t, muted }) {
+  const line = LINES.find(l => l.who === person && t >= l.start - .05 && t < l.end + .35);
+  if (!line) return null;
+  const words = line.text.split(' '), said = Math.ceil((t - line.start) / (line.end - line.start) * words.length * 1.08);
+  return words.map((word, i) => <span key={i} data-said={i < said || undefined}>{muted ? <s>{word}</s> : word} </span>);
 }
 
 export default function App() {
-  const canvas = useRef(null);
-  const [chosen, setChosen] = useState(1);
-  const [paused, setPaused] = useState(false);
-  const [scene, live] = useStage(canvas);
-  useEffect(() => { scene.current?.choose(chosen); }, [chosen, live]);
-  useEffect(() => { scene.current?.setPaused(paused); }, [paused, live]);
+  const canvas = useRef(null), scene = useRef(null), player = useRef(null), head = useRef(null), slider = useRef(null), touched = useRef(false);
+  const [muted, setMuted] = useState(TYLER);
+  const [last, setLast] = useState(TYLER);        // so the headline still makes sense when nobody is muted
+  const [live, setLive] = useState(false);
+  const [state, setState] = useState({ playing: false, sound: false, loading: false });
+  const [t, setT] = useState(9.9);
 
-  const { total, overlap } = SPEAKERS[chosen], id = `SPEAKER_0${chosen}`;
+  const pick = person => {
+    touched.current = true;
+    setMuted(person === muted ? null : person);
+    setLast(person);
+  };
+
+  useEffect(() => {
+    let mounted = true, frame = 0;
+    const p = player.current = createPlayer(next => mounted && setState(next));
+    const calm = matchMedia('(prefers-reduced-motion: reduce)');
+    const settle = () => { scene.current?.setStill(calm.matches); if (calm.matches) p.pause(); };
+    const tick = () => {
+      const now = p.time();
+      if (head.current) head.current.style.left = `${now / LENGTH * 100}%`;
+      if (slider.current && document.activeElement !== slider.current) slider.current.value = now;
+      setT(Math.round(now * 10) / 10);           // React redraws only when this changes
+      frame = setTimeout(() => requestAnimationFrame(tick), 30);
+    };
+    // The words, and flat mouths drawn in SVG, come first. The scene loads when the browser is idle.
+    const start = async () => {
+      const { createScene } = await import('./scene.js');
+      if (!mounted) return;
+      const made = await createScene(canvas.current, LOOKS, p);
+      if (!mounted) return made?.destroy();
+      scene.current = made;
+      settle();
+      if (made) setLive(true);                   // no WebGL: the flat mouths stay
+      if (calm.matches) { p.seek(9.9); return tick(); }
+      // The opening: Tyler gets going, and is cut off in the middle of his sentence
+      p.seek(8.3);
+      p.play();
+      if (!touched.current) {
+        setMuted(null);
+        setTimeout(() => mounted && !touched.current && setMuted(TYLER), 1900);
+      }
+      tick();
+    };
+    const idle = window.requestIdleCallback ?? (f => setTimeout(f, 200));
+    const wait = idle(start, { timeout: 1500 });
+    calm.addEventListener('change', settle);
+    return () => {
+      mounted = false;
+      (window.cancelIdleCallback ?? clearTimeout)(wait);
+      clearTimeout(frame);
+      calm.removeEventListener('change', settle);
+      scene.current?.destroy();
+      scene.current = null;
+      p.destroy();
+    };
+  }, []);
+  useEffect(() => { scene.current?.mute(muted); player.current?.mute(muted); }, [muted, live]);
+
+  const sound = () => {
+    const on = !state.sound;
+    player.current.setSound(on);
+    if (on && !state.playing) player.current.play();
+  };
+  const shown = PEOPLE[last], order = [...PEOPLE].sort((a, b) => a.id.localeCompare(b.id));
+
   return (
     <div className={live ? 'page live' : 'page'}>
       <a className="quiet skip" href="#how">Skip to how it works</a>
-      <canvas ref={canvas} className="scene" aria-hidden="true" />
-
-      <header className="hero">
-        <div className="bracelet" data-strand="name" data-from="0" data-to="0" aria-hidden="true" />
+      <header>
         <nav><b>minusvoice</b><a href={REPO}>GitHub</a></nav>
-        <div className="charms" aria-hidden="true">
-          {CHARMS.map((_, i) => (
-            <div key={i} data-charm={i} onClick={() => setChosen(i)}><Charm voice={i} gone={chosen === i} /></div>
-          ))}
-        </div>
-        <div className="words">
-          <h1>Put one person on mute</h1>
-          <p className="lead">minusvoice finds who’s talking in your video, then mutes the voice you pick.</p>
-          <div className="install"><code>pip install <wbr />git+https://github.com/<wbr />pizzaparth/minusvoice</code>
-            <Copy text={INSTALL} label="Copy install command" /></div>
-          <fieldset>
-            <legend>Who’s getting muted?</legend>
-            {CHARMS.map((_, i) => (
-              <label key={i}>
-                <input type="radio" name="voice" className="quiet" value={i} checked={chosen === i} onChange={() => setChosen(i)} />
-                <Charm voice={i} gone={chosen === i} />Speaker {i}
-              </label>
+        <h1><span>Keep the video.</span> <span>Lose {shown.her} voice.</span></h1>
+
+        <section className="demo" aria-label="Demo: mute one of three people">
+          <div className="tiles">
+            {PEOPLE.map(({ name }, i) => (
+              <div key={name} className="tile" data-muted={muted === i || undefined} style={{ '--tile': LOOKS[i].tile }}>
+                <h2>{name}</h2>
+                <button type="button" aria-pressed={muted === i} onClick={() => pick(i)}>{muted === i ? 'Unmute' : 'Mute'}<span className="quiet"> {name}</span></button>
+                <div className="mouth" data-mouth={i}><Mouth look={LOOKS[i]} closed={muted === i} /></div>
+                <p className="caption" aria-hidden="true"><Caption person={i} t={t} muted={muted === i} /></p>
+              </div>
             ))}
-          </fieldset>
-          <p className="note">An illustration, not output from the tool.{' '}
-            <button type="button" className="link pause" onClick={() => setPaused(!paused)}>
-              {paused ? 'Resume motion' : 'Pause motion'}</button></p>
+            <canvas ref={canvas} aria-hidden="true" />
+          </div>
+          <div className="controls">
+            <button type="button" className="sound" onClick={sound} aria-pressed={state.sound}>
+              {state.loading ? 'Loading…' : state.sound ? 'Sound off' : 'Play with sound'}</button>
+            <button type="button" className="play" onClick={() => state.playing ? player.current.pause() : player.current.play()}>
+              {state.playing ? 'Pause' : 'Play'}</button>
+            <div className="track">
+              <Wave colours muted={muted} />
+              <i ref={head} style={{ left: `${9.9 / LENGTH * 100}%` }} />
+              <input ref={slider} type="range" min="0" max={LENGTH} step=".1" defaultValue="9.9" aria-label="Position in the clip"
+                aria-valuetext={clock(t)} onChange={e => player.current.seek(+e.target.value)} />
+            </div>
+          </div>
+        </section>
+
+        <div className="intro">
+          <p className="lead">minusvoice finds everyone who talks in your video, then mutes the one you pick. It’s free, and it runs on your own computer.</p>
+          <div>
+            <div className="install"><code>pip install <wbr />git+https://github.com/<wbr />pizzaparth/minusvoice</code>
+              <Copy text={INSTALL} label="Copy install command" /></div>
+            <p className="note">Computer voices and drawn mouths, but the muting is real minusvoice output.</p>
+          </div>
         </div>
       </header>
 
       <main>
         <section id="how" tabIndex={-1} className="how" aria-labelledby="how-title">
-          <h2 id="how-title">How it works</h2>
+          <h2 id="how-title" className="quiet">How it works</h2>
           <ol>
-            {STEPS.map(({ role, from, to, title, text }) => (
-              <li key={role}>
-                <div className="string" data-strand={role} data-from={from} data-to={to} aria-hidden="true">
-                  {[0, 2, 1, 3, 0, 1, 2].map((voice, i) => (
-                    <span key={i} data-big={(role === 'chosen' && voice === chosen) || undefined}>
-                      <Charm voice={voice} gone={role === 'muted' && voice === chosen} /></span>
-                  ))}
-                </div>
-                <div className="step"><h3>{title}</h3><p>{text}</p></div>
-              </li>
-            ))}
+            <li>
+              <h3>It listens.</h3>
+              <p>This is the sound of that clip. One recording, with everybody in it.</p>
+              <div className="strip"><Wave /></div>
+            </li>
+            <li>
+              <h3>It works out who’s who.</h3>
+              <p>You get each voice, how long it talks, and a moment to listen to.</p>
+              <div className="strip">
+                {LINES.map(({ who, start }, i) => <b key={i} style={{ left: `${start / LENGTH * 100}%`, color: `var(--voice-${who})` }}>{PEOPLE[who].name}</b>)}
+                <Wave colours />
+              </div>
+            </li>
+            <li>
+              <h3>You pick. {shown.name}’s gone.</h3>
+              <p>Quiet room sound fills the gaps, so it doesn’t go dead. The picture is never touched. If two people talk at once, that part stays as it was.</p>
+              <div className="strip">
+                {LINES.map(({ who, start }, i) => who !== last && <b key={i} style={{ left: `${start / LENGTH * 100}%`, color: `var(--voice-${who})` }}>{PEOPLE[who].name}</b>)}
+                <Wave colours muted={last} />
+              </div>
+            </li>
           </ol>
         </section>
 
+        <section className="who" aria-labelledby="who-title">
+          <h2 id="who-title">Who would you mute?</h2>
+          <ul>
+            <li>The ex in your birthday video.</li>
+            <li>The friend who narrates everything.</li>
+            <li>You, asking the questions off camera.</li>
+          </ul>
+        </section>
+
         <section className="use" aria-labelledby="use-title">
-          <h2 id="use-title">It’s two texts</h2>
-          <div className="chat">
-            <p>First, ask who’s in the video.</p>
-            <pre className="sent" tabIndex={0} aria-label="Command: list the speakers"><code>minusvoice interview.mp4</code></pre>
-            <pre className="got" tabIndex={0} aria-label="Example output: the speakers"><code>Finding speakers. This can take a while.{'\n'}{SPEAKERS.map((s, i) => (
-              <span key={i} data-on={chosen === i || undefined}>
-                {`SPEAKER_0${i}  ${s.total.toFixed(1).padStart(7)} s total   `}<i>listen at {s.listen}</i>{'\n'}
-              </span>))}</code></pre>
-            <p>Then say who to mute.</p>
-            <pre className="sent" tabIndex={0} aria-label="Command: mute a speaker"><code>minusvoice interview.mp4 <wbr />--speaker {id}</code></pre>
-            <pre className="got" tabIndex={0} aria-label="Example output: the muted video"><code>Finding speakers. This can take a while.{'\n'}{`Wrote interview.muted.mp4 (${(total - overlap).toFixed(1)} s muted)\n`}{`${id} is still audible for ${overlap.toFixed(1)} s, while others are speaking.`}</code></pre>
+          <h2 id="use-title">Two commands. That’s the whole thing.</h2>
+          <div>
+            <p>Ask who’s in the video. {shown.id} is {shown.name}: go to {shown.listen.split(' ')[0]} in the clip above and listen.</p>
+            <pre tabIndex={0} aria-label="List the speakers"><code><b>minusvoice birthday.mp4</b>{'\n'}Finding speakers. This can take a while.{'\n'}{order.map(p => (
+              <span key={p.id} data-on={p === shown || undefined}>{`${p.id}  ${p.total.toFixed(1).padStart(7)} s total   `}<i>listen at {p.listen}</i>{'\n'}</span>))}</code></pre>
+          </div>
+          <div>
+            <p>Then mute {shown.her === 'his' ? 'him' : 'her'}. You get a new file, and your original stays as it is.</p>
+            <pre tabIndex={0} aria-label="Mute a speaker"><code><b>minusvoice birthday.mp4 <wbr />--speaker <span data-on>{shown.id}</span></b>{'\n'}Finding speakers. This can take a while.{'\n'}{`Wrote birthday.muted.mp4 (${shown.total.toFixed(1)} s muted)`}</code></pre>
           </div>
         </section>
 
         <section className="before" aria-labelledby="before-title">
-          <h2 id="before-title">Before your first&nbsp;run</h2>
-          <div>
-            <ol>
-              <li>Install Python 3.11 or newer, and <a href="https://ffmpeg.org/download.html">ffmpeg</a>.</li>
-              <li>Accept the terms of the <a href="https://huggingface.co/pyannote/speaker-diarization-community-1">speaker model</a>.
-                It’s free, but needs a Hugging Face account.</li>
-              <li>Create an <a href="https://huggingface.co/settings/tokens">access token</a> and set it as <code>HF_TOKEN</code>.</li>
-            </ol>
-            <p>The model downloads once. Your video never leaves your computer.</p>
-          </div>
+          <h2 id="before-title">Before your first run</h2>
+          <ol>
+            <li>Install Python 3.11 or newer, and <a href="https://ffmpeg.org/download.html">ffmpeg</a>.</li>
+            <li>Accept the terms of the <a href="https://huggingface.co/pyannote/speaker-diarization-community-1">speaker model</a>. It’s free, but needs a Hugging Face account.</li>
+            <li>Create an <a href="https://huggingface.co/settings/tokens">access token</a> and set it as <code>HF_TOKEN</code>.</li>
+          </ol>
         </section>
       </main>
 
       <footer>
-        <p>Free and open source, under the <a href={`${REPO}/blob/main/LICENSE`}>MIT license</a>.</p>
-        <p><a href={REPO}>Read the source on GitHub</a></p>
+        <p>Free and open source, under the <a href={`${REPO}/blob/main/LICENSE`}>MIT license</a>. <a href={REPO}>Read the source on GitHub</a>.</p>
+        <p className="name" aria-hidden="true">minusvoice</p>
       </footer>
     </div>
   );
